@@ -11,8 +11,9 @@ from langchain_community.tools import (
 from langchain_community.utilities import WikipediaAPIWrapper
 from langchain_core.tools import Tool
 
-from chat_search import search_chat
+from chat_search import search_chat, recent_guest_messages
 import identity
+import library
 
 
 def safe(func, name):
@@ -30,7 +31,7 @@ def safe(func, name):
 search = DuckDuckGoSearchRun()
 search_tool = Tool(
     name="search",
-    func=safe(search.run, "Web search"),
+    func=library.with_library("search", safe(search.run, "Web search")),
     description="Search the web for current information, prices, local info, or when trusted sources are not enough.",
 )
 
@@ -51,7 +52,8 @@ api_wrapper = WikipediaAPIWrapper(top_k_results=2, doc_content_chars_max=1000)
 wikipedia_search = WikipediaQueryRun(api_wrapper=api_wrapper)
 wiki_tool = Tool(
     name="wikipedia",
-    func=safe(wikipedia_search.run, "wikipedia"),
+    func=library.with_library("wikipedia", safe(
+        wikipedia_search.run, "wikipedia")),
     description="Look up general background on a topic. Good for an overview, but not final proof for important claims.",
 )
 
@@ -59,7 +61,8 @@ wiki_tool = Tool(
 news_search = DuckDuckGoSearchResults(backend="news", num_results=5)
 news_tool = Tool(
     name="news_search",
-    func=safe(news_search.run, "News search"),
+    func=library.with_library("news_search", safe(
+        news_search.run, "News search")),
     description="Search recent news. Use for current events and breaking news. Results include the source and date.",
 )
 
@@ -77,7 +80,7 @@ def make_site_search(name, description, sites):
         except Exception as e:
             return f"Search failed: {e}"
 
-    return Tool(name=name, func=run, description=description)
+    return Tool(name=name, func=library.with_library(name, run), description=description)
 
 
 # Academic search
@@ -130,11 +133,27 @@ def guarded_chat_search(query):
     return search_chat(query)
 
 
+def guarded_guest_messages(query):
+    """Guest messages are private too. Only the verified main user see them."""
+    if not identity.is_verified():
+        return ("Past chats are private. You cannot see them until the main user is verified. "
+                "Tell the user politely that you can't do that right now.")
+    return recent_guest_messages(query)
+
+
 # Seach chat
 chat_tool = Tool(
     name="search_chat",
     func=safe(guarded_chat_search, "Chat search"),
-    description="Search the user's past chats for a word or phrase. Use when the user asks what they said or discussed before."
+    description="Search the user's own past chats for a word or phrase. Use when the user asks what they said or discussed before. Guest messages are not included."
+)
+
+
+# Guest messages
+guest_tool = Tool(
+    name="guest_messages",
+    func=safe(guarded_guest_messages, "Guest messages"),
+    description="Shows the latest messages from guests (people who were not verified). Use only when the user asks what a guest, or an unverified person, said."
 )
 
 # The list to pass to create_tool_calling_agent and AgentExecutor
@@ -148,6 +167,7 @@ tools = [
     trusted_tool,
     code_tool,
     chat_tool,
+    guest_tool,
 ]
 
 # Planning to add weather, traffic, location

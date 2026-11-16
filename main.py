@@ -21,6 +21,8 @@ from storage import (
     load_json,
 )
 import personal_memory as pm
+import database
+import library
 import traceback
 import re
 
@@ -29,6 +31,11 @@ load_dotenv()
 
 # Set to True to see the agent's thought process and the raw AI reply
 DEBUG = False
+
+
+# How many saved messages Al sees from earlier chat (user + answer)
+# Older ones stay in the database, and search_chat can find them.
+HISTORY_LIMIT = 40
 
 
 # Specify all of the fields as output from LLM
@@ -81,23 +88,42 @@ chat_history = []
 old_history = []
 
 # Load the most recent saved chat so the assistant can look back
-past_chats = list_sessions()
-if past_chats:
-    old_chat = load_json(past_chats[0])
+# past_chats = list_sessions()
+# if past_chats:
+#     old_chat = load_json(past_chats[0])
 
-    # Check the last 20 messages only
-    # Add each message once, as the right type.
-    for m in old_chat["messages"][-20:]:
-        if m["role"] == "user":
-            old_history.append(HumanMessage(content=m["content"]))
-        else:
-            old_history.append(AIMessage(content=m["content"]))
+#     # Check the last 20 messages only
+#     # Add each message once, as the right type.
+#     for m in old_chat["messages"][-20:]:
+#         if m["role"] == "user":
+#             old_history.append(HumanMessage(content=m["content"]))
+#         else:
+#             old_history.append(AIMessage(content=m["content"]))
+
+
+# Make the tables if they are missing
+database.setup()
+
+
+# Main user's newest messages from earlier chats. Only given to the AI once he is verified.
+for role, content in database.last_messages(HISTORY_LIMIT):
+    if role == "user":
+        old_history.append(HumanMessage(content=content))
+    else:
+        old_history.append(AIMessage(content=content))
 
 
 # This chat's record, rewritten after every answer
 filename = create_filename("chat")
 session = {"started": datetime.now().strftime(
     "%Y-%m-%d %H:%M:%S"), "messages": []}
+
+
+# Make the tables if they are missing.
+# source_file is this chat's JSON name, so the importer knows it's already saved.
+database.setup()
+session_id = database.start_session(
+    session["started"], filename.replace(".txt", ".json"))
 
 
 def save_session():
@@ -107,6 +133,25 @@ def save_session():
     )
     save_to_txt(transcript, filename)
     save_to_json(session, filename)
+
+
+def save_turn(query, answer, mode, reply_type="normal"):
+    """Saves one question + answer everywhere: chat_history, the JSON files, and the database."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    chat_history.append(HumanMessage(content=query))
+    chat_history.append(AIMessage(content=answer))
+    session["messages"].append({"role": "user", "content": query, "time": now})
+    session["messages"].append(
+        {"role": "assistant", "content": answer, "time": now})
+    save_session()  # JSON stays the safe copy until the database fully work
+
+    # Read who is talking now, so a chat that switches from guest to main user is labeled right
+    verified = identity.is_verified()
+    database.add_message(session_id, "user", query, now,
+                         mode=mode, verified=verified)
+    # Return the answer's id. Step 5 links search results to it.
+    return database.add_message(session_id, "assistant", answer, now,
+                                reply_type=reply_type, mode=mode, verified=verified)
 
 
 # Helper
@@ -237,6 +282,7 @@ try:
             if fuller:
                 print(f"\nAssistant: {fuller}")
                 print("(From the saved search results)")
+                save_turn(query, fuller, "task", reply_type="expanded")
             elif has_more(last_details):
                 print(f"\nAssistant: {last_details}")
                 print("(From the model's own notes, not from saved search results)")
@@ -253,6 +299,20 @@ try:
             else:
                 print(
                     "\nNo sources yet. I only list them when a search tool found some.")
+            continue
+
+        # "/guests" shows what guests said, only for the main user, with no AI call
+        if query.lower().strip() == "/guests":
+            if not identity.is_verified():
+                print("\nAssistant: I'm afraid that's private.")
+            else:
+                rows = database.guest_messages()
+                if rows:
+                    print("\nRecent guest messages:")
+                    for time, content in rows:
+                        print(f"    [{time}] {content}")
+                else:
+                    print("\nNo guest messages saved yet.")
             continue
 
         if query.startswith("/"):
@@ -295,17 +355,8 @@ try:
             last_results = ""
             last_was_task = False
 
-            # Same bookkeeping as a normal turn
-            chat_history.append(HumanMessage(content=query))
-            chat_history.append(AIMessage(content=answer))
-            now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            session["messages"].append(
-                {"role": "user", "content": query, "time": now}
-            )
-            session["messages"].append(
-                {"role": "assistant", "content": answer, "time": now}
-            )
-            save_session()
+            save_turn(query, answer, "casual")
+
             if not memory_notice:
                 pm.note_message(query)
             continue
@@ -383,6 +434,12 @@ try:
         else:
             print("(No tools used: this answer comes from the model's own knowledge.)")
 
+        # Searches answered from Al's library instead of the web (code decides, so this is always true)
+        from_library = library.reused(steps)
+        if from_library:
+            print(
+                f"(From Al's library, not a new search: {'; '.join(from_library)})")
+
         # Searches that returned an error, so a weak answer is not a mystery
         if failed_tools:
             print(
@@ -391,17 +448,17 @@ try:
         if has_more(last_details):
             print('(Say "tell me more" for the full answer.)')
 
-        # Remember this turn for the next question
-        chat_history.append(HumanMessage(content=query))
-        chat_history.append(AIMessage(content=answer))
+        answer_id = save_turn(query, answer, "task")
 
-        # Save now, so closing the terminal loses nothing
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        session["messages"].append(
-            {"role": "user", "content": query, "time": now})
-        session["messages"].append(
-            {"role": "assistant", "content": answer, "time": now})
-        save_session()
+        # Save what the search tools found in Al's library, linked to this answer
+        try:
+            saved = library.save(raw_response.get(
+                "intermediate_steps", []), answer_id)
+            if DEBUG:
+                print(f"[DEBUG] {saved} results saved to the library")
+        except Exception:
+            # Saving to the library must never break the chat
+            traceback.print_exc()
 
         # Collect this message so the AI can look for things worth remembering.
         # Skipped when it was already saved as a "remember" request.

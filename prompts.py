@@ -75,6 +75,7 @@ WORK_RULES = """
             - For news and current events, use news_search, and compare more than one source when possible.
             - For code, library, API, or error questions, use code_search and prefer official documentation.
             - If the user asks about something they said or discussed before, use search_chat with a short keyword.
+            - If the user asks what a guest or unverified person said, use guest_messages. search_chat only has the user's own messages.
 
             Chat history rules:
             - The chat history may include messages from earlier sessions, not only this one.
