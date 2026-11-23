@@ -2,7 +2,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from langchain_classic.agents import create_tool_calling_agent, AgentExecutor
 from datetime import datetime
 
@@ -13,13 +13,7 @@ import identity
 from sources import sources_from
 from detail import expand, results_text, is_failed
 from tools import tools
-from storage import (
-    create_filename,
-    save_to_json,
-    save_to_txt,
-    list_sessions,
-    load_json,
-)
+from log import log
 import personal_memory as pm
 import database
 import library
@@ -36,6 +30,13 @@ DEBUG = False
 # How many saved messages Al sees from earlier chat (user + answer)
 # Older ones stay in the database, and search_chat can find them.
 HISTORY_LIMIT = 40
+
+
+def report_error(what):
+    """Saves the full error in logs/errors.log. Also prints it when DEBUG is on."""
+    log.exception(what)
+    if DEBUG:
+        traceback.print_exc()
 
 
 # Specify all of the fields as output from LLM
@@ -87,7 +88,6 @@ chat_history = []
 # The last saved chat is kept aside. It is only given to the AI once Parham is verified.
 old_history = []
 
-# Load the most recent saved chat so the assistant can look back
 # past_chats = list_sessions()
 # if past_chats:
 #     old_chat = load_json(past_chats[0])
@@ -105,67 +105,79 @@ old_history = []
 database.setup()
 
 
-# Main user's newest messages from earlier chats. Only given to the AI once he is verified.
-for role, content in database.last_messages(HISTORY_LIMIT):
+# A note goes in front of each earlier chat, so Al can tell the chats apart
+current_chat = None
+for sid, time, role, content in database.last_messages(HISTORY_LIMIT):
+    if sid != current_chat:
+        current_chat = sid
+        old_history.append(SystemMessage(
+            content=f"--- Earlier chat #{sid}, {time[:16]} ---"))
     if role == "user":
         old_history.append(HumanMessage(content=content))
     else:
         old_history.append(AIMessage(content=content))
 
 
-# This chat's record, rewritten after every answer
-filename = create_filename("chat")
-session = {"started": datetime.now().strftime(
-    "%Y-%m-%d %H:%M:%S"), "messages": []}
-
-
-# Make the tables if they are missing.
-# source_file is this chat's JSON name, so the importer knows it's already saved.
-database.setup()
-session_id = database.start_session(
-    session["started"], filename.replace(".txt", ".json"))
-
-
-def save_session():
-    """Rewrites this chat's files with everything said so far."""
-    transcript = "\n\n".join(
-        f"{m['role'].title()}: {m['content']}" for m in session["messages"]
-    )
-    save_to_txt(transcript, filename)
-    save_to_json(session, filename)
+# This chat gets its own number in the database
+started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+session_id = database.start_session(started)
 
 
 def save_turn(query, answer, mode, reply_type="normal"):
-    """Saves one question + answer everywhere: chat_history, the JSON files, and the database."""
+    """Saves one question + answer in chat_history and the database."""
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     chat_history.append(HumanMessage(content=query))
     chat_history.append(AIMessage(content=answer))
-    session["messages"].append({"role": "user", "content": query, "time": now})
-    session["messages"].append(
-        {"role": "assistant", "content": answer, "time": now})
-    save_session()  # JSON stays the safe copy until the database fully work
 
-    # Read who is talking now, so a chat that switches from guest to main user is labeled right
-    verified = identity.is_verified()
-    database.add_message(session_id, "user", query, now,
-                         mode=mode, verified=verified)
-    # Return the answer's id. Step 5 links search results to it.
-    return database.add_message(session_id, "assistant", answer, now,
-                                reply_type=reply_type, mode=mode, verified=verified)
+    try:
+        # Read who is talking now, so a chat that switches from guest to main user is labeled right
+        verified = identity.is_verified()
+        database.add_message(session_id, "user", query, now,
+                             mode=mode, verified=verified)
+        # Return the answer's id. Step 5 links search results to it.
+        return database.add_message(session_id, "assistant", answer, now,
+                                    reply_type=reply_type, mode=mode, verified=verified)
+    except Exception:
+        # A locked or broken database must not close the chat
+        report_error("Saving the turn failed")
+        print("[Warning] This turn couldn't be saved. The chat will keep going.")
+        return None
+
+
+# Check if memory fails
+def careful(func, *args, default=None):
+    """Runs a memory or identity step. If it fails, warn and keep chatting."""
+    try:
+        return func(*args)
+    except Exception:
+        report_error(f"Memory step failed: {func.__name__}")
+        print("[Warning] A memory step failed, so it was skipped.")
+        return default
+
+
+# Math and equation
+def fix_backslashes(text):
+    """Math like \\frac or a lone \\ breaks JSON. Doubles every backslash that isn't a real JSON escape."""
+    return re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', text)
 
 
 # Helper
 def parse_response(text):
     """Turn the AI's reply into a Response. Returns None if it isn't valid JSON."""
-    try:
-        return parser.parse(text)
-    except Exception:
-        # The AI sometimes writes text before the JSON, so try just the {...} part
-        start, end = text.find("{"), text.rfind("}")
-        try:
-            return parser.parse(text[start:end + 1])
-        except Exception:
-            return None
+    # Try the full text, then just the {...} part (the AI sometimes writes text before the JSON)
+    start, end = text.find("{"), text.rfind("}")
+    candidates = [text]
+    if start != -1 and end > start:
+        candidates.append(text[start:end + 1])
+
+    for candidate in candidates:
+        # Try it as it is, then with the math backslashes fixed
+        for attempt in (candidate, fix_backslashes(candidate)):
+            try:
+                return parser.parse(attempt)
+            except Exception:
+                pass
+    return None
 
 
 # Old summery: the rest of the answer that is not in the summary (steps, explanation, examples). Keep every explanation. Only write "No more details." if the summary already covers everything.
@@ -232,21 +244,33 @@ def memory_for(query):
     """Says who is talking. Parham's memories are only added when he is verified."""
     if identity.is_verified():
         marked = "[secret word]" in query
-        return identity.who_line(True, marked) + "\n" + pm.build_memory_prompt(query)
+        memories = careful(pm.build_memory_prompt, query, default="")
+        return identity.who_line(True, marked) + "\n" + memories
     return identity.who_line(False)
+
+
+def history_on_verify():
+    """The history Al sees after main user verifies: earlier chats, then a line where this chat starts.
+    Messages sent before verifying are kept but labeled, because they may be from a guest.
+    (A label wasn't enough: the model still took a guest's answer.)"""
+    parts = list(old_history)
+    parts.append(SystemMessage(content=(
+        f"--- This chat (#{session_id}) starts here. Everything above is from earlier chats. "
+        "When asked about 'this chat', only use the messages below this line. ---"
+    )))
+    return parts
 
 
 # Give the memory system a way to talk to the AI
 # Count today as an active day, archive old memories, and get any notices
-memory_notices = pm.setup(ask_llm)
+memory_notices = careful(pm.setup, ask_llm, default="")
 
 # Chat structure
 print("\nAssistant: Good day.")
 print("(Type 'goodbye' to end, /sources for sources, or /help for memory commands.)")
 
-if memory_notices:
-    print(f"[Memory] {memory_notices}")
 
+# Memory notices include memory text, so they're shown only after main user verifies
 try:
     while True:
         query = input("\nYou: ").strip()
@@ -256,12 +280,16 @@ try:
             continue
 
         # Look for the secret name. The cleaned message hides it from the AI and the chat files.
-        found, query = identity.check(query)
+        found, query = careful(identity.check, query, default=(False, query))
         if found and not identity.is_verified():
             identity.set_verified(True)
-            # Put the old chat in front of this chat
-            chat_history[:0] = old_history
+            # Earlier chats, then this chat (unverified messages are labeled)
+            chat_history[:] = history_on_verify()
             print("[Identity] Recognized. Personal mode is on.")
+
+        if memory_notices:
+            print(f"[Memory] {memory_notices}")
+            memory_notices = ""
 
         # Only the secret word and a greeting
         if found and identity.is_bare_greeting(query):
@@ -286,6 +314,7 @@ try:
             elif has_more(last_details):
                 print(f"\nAssistant: {last_details}")
                 print("(From the model's own notes, not from saved search results)")
+                save_turn(query, last_details, "task", reply_type="expanded")
             else:
                 print("\nAssistant: I'm afraid I have nothing more to add.")
             continue
@@ -309,31 +338,41 @@ try:
                 rows = database.guest_messages()
                 if rows:
                     print("\nRecent guest messages:")
-                    for time, content in rows:
-                        print(f"    [{time}] {content}")
+                    for session_id, time, content in rows:
+                        print(f"    [chat {session_id}, {time}] {content}")
                 else:
                     print("\nNo guest messages saved yet.")
             continue
 
         if query.startswith("/"):
-            print(pm.handle_command(query)
+            # /memories, /forget, /undo... all touch main user's memory
+            if not identity.is_verified():
+                print("\nAssistant: I'm afraid those commands are private.")
+                continue
+            print(careful(pm.handle_command, query)
                   or "Unknown command. Type /help to see the memory commands.")
             continue
 
         if query.lower().strip(" !.") in EXIT_WORDS:
 
-            # Review what the memory noticed before closing
-            print(pm.review())
+            # The review shows Parham's memory suggestions, so only he sees it
+            if identity.is_verified():
+                # Review what the memory noticed before closing
+                print(careful(pm.review, default="") or "")
 
             print("Assistant: Until next time.")
             break
 
         # "Remember ..." in a normal sentence is saved right away
-        memory_notice = pm.handle_message(query)
+        # # Only main user's "remember ..." messages are saved
+        memory_notice = careful(
+            pm.handle_message, query) if identity.is_verified() else None
         if memory_notice:
             print(f"[Memory] {memory_notice}")
 
-        last_reply = chat_history[-1].content if chat_history else ""
+        # Al's last real reply (the newest message may now be a system note)
+        last_reply = next((m.content for m in reversed(
+            chat_history) if m.type == "ai"), "")
         if is_casual(query, last_reply, last_was_task):
             if DEBUG:
                 print("[DEBUG] mode: casual")
@@ -345,7 +384,7 @@ try:
                     datetime.now().strftime("%B %d, %Y")
                 )
             except Exception as e:
-                traceback.print_exc()
+                report_error("Casual reply failed")
                 print(
                     f"\nAssistant: Something went wrong, please try again. ({type(e).__name__})")
                 continue
@@ -357,8 +396,8 @@ try:
 
             save_turn(query, answer, "casual")
 
-            if not memory_notice:
-                pm.note_message(query)
+            if identity.is_verified() and not memory_notice:
+                careful(pm.note_message, query)
             continue
 
         # Send the question plus everything said so far
@@ -371,9 +410,14 @@ try:
             )
         except Exception as e:
             # Problem - No internet, API error, or a tool crash
-            traceback.print_exc()
-            print(
-                f"\nAssistant: Something went wrong, please try again. ({type(e).__name__})")
+            report_error("Agent call failed")
+            if "Connection" in type(e).__name__:
+                # No internet: the model (OpenAI for now) can't be reached
+                print(
+                    "\nAssistant: I can't reach my model right now. Please check the internet connection.")
+            else:
+                print(
+                    f"\nAssistant: Something went wrong, please try again. ({type(e).__name__})")
             continue
 
         # OpenAI returns a string, Claude return a list
@@ -381,6 +425,12 @@ try:
         output = raw_response.get("output")
         if isinstance(output, list):
             output = output[0]["text"]
+
+        # The agent hit its 5-step limit. That text is not a real answer, so don't show or save it.
+        if "Agent stopped due to" in str(output):
+            print("\nAssistant: I'm afraid that took too many steps and I couldn't finish. "
+                  "Could you ask it in a simpler way, or in smaller parts?")
+            continue
 
         if DEBUG:
             print("\n[DEBUG] Raw reply:", output)
@@ -409,6 +459,11 @@ try:
             last_details = structured_response.details
             print(f"\nAssistant: {answer}")
         else:
+            if output.strip().startswith("{"):
+                # Still broken JSON: don't show the raw format or save it as an answer
+                print(
+                    "\nAssistant: I'm afraid my answer came out unclear. Could you ask that once more?")
+                continue
             answer = output
             last_details = ""
             print("\nAssistant:", answer)
@@ -458,12 +513,12 @@ try:
                 print(f"[DEBUG] {saved} results saved to the library")
         except Exception:
             # Saving to the library must never break the chat
-            traceback.print_exc()
+            report_error("Library save failed")
 
         # Collect this message so the AI can look for things worth remembering.
         # Skipped when it was already saved as a "remember" request.
-        if not memory_notice:
-            pm.note_message(query)
+        if identity.is_verified() and not memory_notice:
+            careful(pm.note_message, query)
 
 except KeyboardInterrupt:
     print("\nChat ended.")

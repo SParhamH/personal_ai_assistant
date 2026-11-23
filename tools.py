@@ -8,27 +8,45 @@ from langchain_community.tools import (
     DuckDuckGoSearchRun,
     DuckDuckGoSearchResults,
 )
-from langchain_community.utilities import WikipediaAPIWrapper
+from langchain_community.utilities import WikipediaAPIWrapper, DuckDuckGoSearchAPIWrapper
 from langchain_core.tools import Tool
 
 from chat_search import search_chat, recent_guest_messages
+from log import log
 import identity
 import library
+import time
 
 
 def safe(func, name):
-    """Wraps a search so a failure becomes a message the agent can read, not a crash."""
+    """Wraps a search so a failure becomes a message the agent can read, not a crash.
+    Tries once more after a short wait, and saves the real error in logs/errors.log."""
     def run(query):
-        try:
-            return func(query)
-        except Exception:
-            # Return text instead of raising, so the agent can try another tool
-            return f"{name} failed just now. Try a different tool or tell the user."
+        for attempt in (1, 2):
+            try:
+                result = func(query)
+                # Not an error, but worth knowing when checking why searches "fail"
+                if not str(result).strip() or str(result).startswith("No good"):
+                    log.warnign(f"{name} found nothing | query: {query!r}")
+                return result
+            except Exception as e:
+                log.warning(
+                    f"{name} failed (try {attempt}) | query: {query!r} | {type(e).__name__}: {e}")
+                if attempt == 1:
+                    # a short wait helps with brief network problems
+                    time.sleep(2)
+        return f"{name} failed just now. Try a different tool or tell the user."
     return run
 
 
 # General web search
-search = DuckDuckGoSearchRun()
+# search = DuckDuckGoSearchRun()
+
+# US English results. The default worldwide region ("wt-wt") once made the search
+# library try a Wikipedia address that doesn't exist (wt.wikipedia.org).
+ddg = DuckDuckGoSearchAPIWrapper(region="us-en")
+search = DuckDuckGoSearchRun(api_wrapper=ddg)
+
 search_tool = Tool(
     name="search",
     func=library.with_library("search", safe(search.run, "Web search")),
@@ -58,7 +76,8 @@ wiki_tool = Tool(
 )
 
 # News
-news_search = DuckDuckGoSearchResults(backend="news", num_results=5)
+news_search = DuckDuckGoSearchResults(
+    api_wrapper=ddg, backend="news", num_results=5)
 news_tool = Tool(
     name="news_search",
     func=library.with_library("news_search", safe(
@@ -67,7 +86,7 @@ news_tool = Tool(
 )
 
 # Trusted-source search (one search, limited to certain sites)
-results_search = DuckDuckGoSearchResults(num_results=5)
+results_search = DuckDuckGoSearchResults(api_wrapper=ddg, num_results=5)
 
 
 def make_site_search(name, description, sites):
@@ -75,12 +94,9 @@ def make_site_search(name, description, sites):
     site_filter = " OR ".join(f"site:{s}" for s in sites)
 
     def run(query):
-        try:
-            return results_search.run(f"{query} ({site_filter})")
-        except Exception as e:
-            return f"Search failed: {e}"
+        return results_search.run(f"{query} ({site_filter})")
 
-    return Tool(name=name, func=library.with_library(name, run), description=description)
+    return Tool(name=name, func=library.with_library(name, safe(run, name)), description=description)
 
 
 # Academic search

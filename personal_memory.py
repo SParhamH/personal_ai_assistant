@@ -17,7 +17,7 @@ _ask_llm = None
 # The memories sent with the last answer (For /why)
 _last_used = []
 
-MEMORY_FOLDER = Path("memory")
+MEMORY_FOLDER = Path(__file__).parent / "memory"
 
 # Active memories
 MEMORIES_FILE = MEMORY_FOLDER / "memories.json"
@@ -83,13 +83,28 @@ You can also say "remember that..." or "from now on..." in a normal message.
 """
 
 
+# Helper for confirmation
+def _confirm(question):
+    """Asks yes/no before a change that's hard to take back. Only 'y' or 'yes' counts as yes."""
+    answer = input(f"{question} (y/n): ").strip().lower()
+    return answer in ("y", "yes")
+
+
 # Read memory file
 def _load(path):
     if not path.exists():
         # A copy, so changing what we return never changes DEFAULTS itself
         return copy.deepcopy(DEFAULTS[path])
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except json.JSONDecodeError:
+        # Keep the broken file so nothing is lost, then start from the default
+        backup = path.with_suffix(".broken.json")
+        path.replace(backup)
+        print(
+            f"[Memory] {path.name} was broken. Saved it as {backup.name} and started fresh.")
+        return copy.deepcopy(DEFAULTS[path])
 
 
 # Snapshot memories and archive before changes
@@ -180,6 +195,9 @@ def restore(memory_id):
 
     if not m:
         return f"There's no archived memory #{memory_id}."
+
+    if not _confirm(f"Restore #{memory_id}: {m['text']}?"):
+        return "Left it in the archive."
 
     archive["memories"].remove(m)
 
@@ -768,6 +786,9 @@ def forget(memory_id):
             if m.get("pinned"):
                 return f"#{memory_id} is pinned. Use /unpin {memory_id} first if you want to forget {memory_id}."
 
+            # Show the memory, so the wrong number isn't deleted by accident
+            if not _confirm(f"Forget #{memory_id}: {m['text']}?"):
+                return "Kept it."
             _snapshot(f"forgetting #{memory_id}")
             collection["memories"].remove(m)
             _save(path, collection)
@@ -782,6 +803,10 @@ def undo():
 
     if not history["changes"]:
         return "Nothing to undo."
+
+    # Say what will be undone before doing it
+    if not _confirm(f"Undo {history['changes'][-1]['description']}?"):
+        return "Nothing was undone."
 
     # The newest change
     change = history["changes"].pop()

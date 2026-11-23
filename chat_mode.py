@@ -6,9 +6,6 @@ import re
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
-# Test
-from langchain_core.messages import AIMessage
-
 from model import llm, ask_llm, MODEL_NAME, MODEL_PROVIDER
 from prompts import CHAT_PROMPT
 

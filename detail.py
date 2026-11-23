@@ -48,7 +48,12 @@ Search results:
 def is_failed(output):
     """True if a tool gave back an error message instead pf results."""
     text = str(output).lstrip()
-    return text.startswith("Search failed") or "failed just now" in text[:60]
+    return (not text
+            or text.startswith("Search failed")
+            or "failed just now" in text[:60]
+            # DuckDuckGo and Wikipedia say "No good Search Result was found"
+            or text.startswith("No good")
+            )
 
 
 def results_text(steps, limit=6000):

@@ -122,7 +122,11 @@ def with_library(tool, search):
     days = REFRESH_DAYS[CATEGORY[tool]]
 
     def run(query):
-        collected, rows = database.library_lookup(tool, str(query))
+        try:
+            collected, rows = database.library_lookup(tool, str(query))
+        except Exception:
+            collected, rows = None, []
+
         if rows and _is_fresh(collected, days):
             return (f"{MARK}, collected {collected}. Use it like a normal search result.]\n"
                     + _as_tool_text(tool, rows))

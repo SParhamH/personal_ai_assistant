@@ -23,8 +23,7 @@ def setup():
     conn.execute("""
         CREATE TABLE IF NOT EXISTS sessions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        started TEXT NOT NULL,
-        source_file TEXT UNIQUE)
+        started TEXT NOT NULL)
         """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS messages (
@@ -57,10 +56,10 @@ def setup():
 
 
 def start_session(started, source_file=None):
-    """Adds a new chat and returns its number. source_file lets the importer skip chats we already saved."""
+    """Adds a new chat and returns its number."""
     conn = connect()
     cursor = conn.execute(
-        "INSERT INTO sessions (started, source_file) VALUES (?, ?)", (started, source_file))
+        "INSERT INTO sessions (started) VALUES (?)", (started,))
     conn.commit()
     session_id = cursor.lastrowid
     conn.close()
@@ -110,11 +109,12 @@ def session_messages(session_id):
 
 
 def last_messages(limit=40):
-    """The main user's newest saved messages (verified = 1), oldest first, as (role, content) pairs."""
+    """The main user's newest saved messages (verified = 1), oldest first, 
+    as (session_id, time, role, content). session_id shows which chat each message came from."""
     conn = connect()
     rows = conn.execute(
-        "SELECT role, content FROM messages WHERE verified = 1 ORDER BY id DESC LIMIT ?", (
-            limit,)
+        "SELECT session_id, time, role, content FROM messages WHERE verified = 1 "
+        "ORDER BY id DESC LIMIT ?", (limit,)
     ).fetchall()
     conn.close()
     # The query got them newest first, so flip them back into chat order
@@ -141,10 +141,10 @@ def search_messages(words, guests=False, limit=10):
 
 
 def guest_messages(limit=5):
-    """What guests wrote (verified = 0), oldest first, as (time, content)."""
+    """What guests wrote (verified = 0), oldest first, as (session_id, time, content)."""
     conn = connect()
     rows = conn.execute(
-        "SELECT time, content FROM messages WHERE role = 'user' AND verified = 0 "
+        "SELECT session_id, time, content FROM messages WHERE role = 'user' AND verified = 0 "
         "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     conn.close()
     return rows[::-1]
@@ -207,7 +207,7 @@ if __name__ == "__main__":
 
     # Step 2: a chat and some messages
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    sid = start_session(now, "chat_test.json")
+    sid = start_session(now)
     print(sid)  # expect 1
     print(add_message(sid, "user", "hello Al", now, verified=True))  # expect 1
     add_message(sid, "assistant", "Good day, sir.", now, verified=True)
