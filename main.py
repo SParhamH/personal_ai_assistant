@@ -29,7 +29,7 @@ DEBUG = False
 
 # How many saved messages Al sees from earlier chat (user + answer)
 # Older ones stay in the database, and search_chat can find them.
-HISTORY_LIMIT = 40
+HISTORY_LIMIT = 10
 
 
 def report_error(what):
@@ -411,7 +411,7 @@ try:
         except Exception as e:
             # Problem - No internet, API error, or a tool crash
             report_error("Agent call failed")
-            if "Connection" in type(e).__name__:
+            if "Connect" in type(e).__name__:
                 # No internet: the model (OpenAI for now) can't be reached
                 print(
                     "\nAssistant: I can't reach my model right now. Please check the internet connection.")

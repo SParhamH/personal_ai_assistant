@@ -18,6 +18,12 @@ _OPINION = re.compile(
     re.IGNORECASE,
 )
 
+# Messages that are only a greeting or a thank-you
+_GREETING = re.compile(
+    r"^(hi|hey|hello|yo|thanks|thank you|thx|good (morning|afternoon|evening|night))( al)?[\s!.,]*$",
+    re.IGNORECASE,
+)
+
 
 def is_casual(text, last_reply="", after_task=False):
     """
@@ -30,6 +36,11 @@ def is_casual(text, last_reply="", after_task=False):
     # Unless it asks for Al's own opinion
     if (after_task and len(text.split()) <= 12 and text.strip().endswith("?") and not _OPINION.search(text)):
         return False
+
+    # Clear small talk ("how are you?", "thanks!", "hi Al"): no need to ask the model.
+    # This saves one full model call, which is slow on the laptop.
+    if _OPINION.search(text) or _GREETING.match(text.strip()):
+        return True
 
     context = f"\nAl's last reply (context only): {last_reply[:300]}\n" if last_reply else ""
 
