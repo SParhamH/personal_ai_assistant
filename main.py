@@ -29,7 +29,7 @@ DEBUG = False
 
 # How many saved messages Al sees from earlier chat (user + answer)
 # Older ones stay in the database, and search_chat can find them.
-HISTORY_LIMIT = 10
+HISTORY_LIMIT = 5
 
 
 def report_error(what):

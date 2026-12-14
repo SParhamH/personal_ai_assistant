@@ -13,7 +13,7 @@ load_dotenv()
 # The one place the model is chosen. The prompt reads these too, so the assistant always knows which model it runs on.
 # The model runs on this computer through Ollama (no internet, no API key).
 MODEL_PROVIDER = "Ollama"
-MODEL_NAME = "qwen3.5:4b"
+MODEL_NAME = "llama3.2:3b"
 
 
 # How much text the model can see at once (prompt + memory + chat history + tools).
