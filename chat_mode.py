@@ -24,6 +24,13 @@ _GREETING = re.compile(
     re.IGNORECASE,
 )
 
+# Matches a plain "what time is it?". The $ means the sentence must END there,
+# so "what time is it in Japan?" can still be searched.
+_TIME = re.compile(
+    r"\b(what time is it|what time it is|what's the time)( right)?( now)?[\s?.!]*$",
+    re.IGNORECASE,
+)
+
 
 def is_casual(text, last_reply="", after_task=False):
     """
@@ -58,6 +65,11 @@ def is_casual(text, last_reply="", after_task=False):
     Message: {text}
     """
 
+    # The time is already in the prompt, so use chat mode: it has no tools to get lost in.
+    # It goes first, so the follow-up rule below can't send it to search.
+    if _TIME.search(text):
+        return True
+
     try:
         answer = ask_llm(question)
     except Exception:
@@ -71,7 +83,7 @@ def is_casual(text, last_reply="", after_task=False):
 chat_prompt = ChatPromptTemplate.from_messages(
     [
         ("system", CHAT_PROMPT),
-        ("system", "Today's date is {today}."),
+        ("system", "Right now it is {today}, the user's local time."),
         ("system", "{personal_memory}"),
         ("placeholder", "{chat_history}"),
         ("human", "{query}")

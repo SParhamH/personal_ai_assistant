@@ -7,7 +7,7 @@ from langchain_classic.agents import create_tool_calling_agent, AgentExecutor
 from datetime import datetime
 
 from prompts import SYSTEM_PROMPT
-from model import llm, ask_llm, MODEL_NAME, MODEL_PROVIDER
+from model import llm, llm_think, ask_llm, MODEL_NAME, MODEL_PROVIDER
 from chat_mode import is_casual, casual_reply
 import identity
 from sources import sources_from
@@ -24,12 +24,12 @@ load_dotenv()
 
 
 # Set to True to see the agent's thought process and the raw AI reply
-DEBUG = False
+DEBUG = True
 
 
 # How many saved messages Al sees from earlier chat (user + answer)
 # Older ones stay in the database, and search_chat can find them.
-HISTORY_LIMIT = 5
+HISTORY_LIMIT = 10
 
 
 def report_error(what):
@@ -57,7 +57,7 @@ prompt = ChatPromptTemplate.from_messages(
     [
         ("system", SYSTEM_PROMPT),
         ("system",
-         "Today's date is {today}. Use it to decide whether dates you read about are in the past or the future."),
+         "Right now it is {today}, the user's local time. Answer time and date questions from this without searching, and use it to tell if dates you read about are past or future."),
         ("placeholder", "{chat_history}"),
         ("system", "{personal_memory}"),
         ("human", "{query}"),
@@ -69,7 +69,7 @@ prompt = ChatPromptTemplate.from_messages(
 
 # Tools that agent can call
 agent = create_tool_calling_agent(
-    llm=llm,
+    llm=llm_think,   # thinks before choosing tools; casual chat still uses llm
     prompt=prompt,
     tools=tools
 )
@@ -78,7 +78,7 @@ agent = create_tool_calling_agent(
 # verbose is for asking agent to show its work
 # return_intermediate_steps return the tools the agent really called, so we can check its claims
 agent_executor = AgentExecutor(
-    agent=agent, tools=tools, verbose=DEBUG, max_iterations=5, return_intermediate_steps=True)
+    agent=agent, tools=tools, verbose=DEBUG, max_iterations=8, return_intermediate_steps=True)
 
 
 # Chat history and searching old chats
@@ -381,7 +381,7 @@ try:
                     query,
                     chat_history,
                     memory_for(query),
-                    datetime.now().strftime("%B %d, %Y")
+                    datetime.now().strftime("%A, %B %d, %Y, %I:%M %p")
                 )
             except Exception as e:
                 report_error("Casual reply failed")
@@ -404,7 +404,7 @@ try:
         try:
             raw_response = agent_executor.invoke(
                 {"query": query, "chat_history": chat_history,
-                 "today": datetime.now().strftime("%B %d, %Y"),
+                 "today": datetime.now().strftime("%A, %B %d, %Y, %I:%M %p"),
                  "personal_memory": memory_for(query),
                  }
             )

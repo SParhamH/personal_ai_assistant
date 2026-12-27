@@ -27,7 +27,7 @@ def safe(func, name):
                 result = func(query)
                 # Not an error, but worth knowing when checking why searches "fail"
                 if not str(result).strip() or str(result).startswith("No good"):
-                    log.warnign(f"{name} found nothing | query: {query!r}")
+                    log.warning(f"{name} found nothing | query: {query!r}")
                 return result
             except Exception as e:
                 log.warning(
@@ -136,7 +136,7 @@ code_tool = make_site_search(
     sites=[
         "docs.python.org", "developer.mozilla.org", "learn.microsoft.com",
         "sqlite.org", "docs.langchain.com", "pypi.org",
-        "realpython.com", "stackoverflow.com", "github.com",
+        "realpython.com", "stackoverflow.com", "github.com", "ollama.com",
     ],
 )
 

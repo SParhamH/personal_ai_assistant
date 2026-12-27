@@ -13,7 +13,7 @@ load_dotenv()
 # The one place the model is chosen. The prompt reads these too, so the assistant always knows which model it runs on.
 # The model runs on this computer through Ollama (no internet, no API key).
 MODEL_PROVIDER = "Ollama"
-MODEL_NAME = "llama3.2:3b"
+MODEL_NAME = "qwen3.5:9b"
 
 
 # How much text the model can see at once (prompt + memory + chat history + tools).
@@ -30,6 +30,11 @@ llm = ChatOllama(model=MODEL_NAME, temperature=0.5,
 # Jobs that need the same answer every time: CHAT/TASK check, memory JSON, rewrites, "tell me more"
 llm_strict = ChatOllama(model=MODEL_NAME, temperature=0,
                         num_ctx=CONTEXT_SIZE, reasoning=False)
+
+# Research questions: think first, then pick tools and read the results.
+# Slower, so only the task path (the agent) uses it.
+llm_think = ChatOllama(model=MODEL_NAME, temperature=0.5,
+                       num_ctx=CONTEXT_SIZE, reasoning=True)
 
 
 # Function that memory can use to talk to the AI
