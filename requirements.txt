@@ -18,3 +18,7 @@ requests
 # pydantic==2.14.1
 # python-dotenv==1.2.4
 # wikipedia==1.4.0
+
+# Models:
+# ollama pull embeddinggemma-2:270m
+# ollama pull qwen3.5:9b
