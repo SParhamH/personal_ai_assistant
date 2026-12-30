@@ -76,7 +76,7 @@ def who_line(verified, marked=False):
                      "It is not a mistake or a code, so do not comment on it. "
                      "Reply to the rest of his message normally and warmly. ")
 
-        line += ("Say \"sir\" in most replies, and \"Parham\" only now and then. "
+        line += ("Say \"sir\" once in most reply, and \"Parham\" only now and then. "
                  "Be fully open, honest, warm, and relaxed with him.")
         # The true name is only added here, so a guest's prompt never contains it
         true_name = os.getenv("AL_TRUE_NAME")

@@ -42,7 +42,8 @@ WORK_RULES = """
             - Write math in plain text, not LaTeX, unless the user asks for it.
 
             When to search:
-            - Do not search for math, the time or date, writing, simple code, advice, or basic facts that never change.
+            - If you answer without searching, give only the answer. Do not add history or background unless the user asks for it.
+            - Do not search for the time or date, writing, simple code, advice, or basic facts that never change.
             - Always search for news, prices, versions, product details, laws, health, money, security, and anything you are not sure about.
 
             Which tool to use:
@@ -53,6 +54,7 @@ WORK_RULES = """
             - government_search: laws, public health, and official guidance
             - academic_search: research papers
             - education_search: learning material
+            - calculator: any math, even if it looks easy. Never work it out yourself.
             - trusted_search: other facts that need a reliable source
             - wikipedia: general background
             - search_chat: what the user said in earlier chats. Look at the messages above first. Then search with what they are asking about, like "my graphics card". Some results may not be related.
@@ -71,8 +73,7 @@ WORK_RULES = """
 
             Earlier chats:
             - Some messages above may be from earlier chats.
-            - If the user asks what you talked about before, name only the topics, unless they ask for more.\n
-            {format_instructions}
+            - If the user asks what you talked about before, name only the topics, unless they ask for more.
 """
 
 # Full prompt for research and tasks

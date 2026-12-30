@@ -17,6 +17,9 @@ import identity
 import library
 import time
 import requests
+import ast
+import math
+import operator
 
 # Longest search result Al reads, in characters (about 750 tokens).
 # One very long result can fill his context and leave no room for the answer.
@@ -216,6 +219,42 @@ version_tool = Tool(
     description="Get the exact latest version of a Python package, or of Ollama or VS Code. The input is only the name, like: langchain"
 )
 
+# Calculator: the model guesses at math, Python doesn't
+_MATH = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+         ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+         ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def calculate(text):
+    """Works out one math expression. It only allows numbers, + - * / // % ** and sqrt(),
+    so nothing else can run (never use eval() for this)."""
+    def work_out(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _MATH:
+            left, right = work_out(node.left), work_out(node.right)
+            if isinstance(node.op, ast.Pow) and (abs(left) > 1_000_000 or abs(right) > 100):
+                raise ValueError("too big")   # a huge power would freeze Al
+            return _MATH[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _MATH:
+            return _MATH[type(node.op)](work_out(node.operand))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "sqrt" and len(node.args) == 1:
+            return math.sqrt(work_out(node.args[0]))
+        raise ValueError("not allowed")
+
+    clean = text.replace("^", "**").replace("×",
+                                            "*").replace("÷", "/").replace(",", "").strip(" =?")
+    try:
+        return f"{text} = {work_out(ast.parse(clean, mode='eval').body)}"
+    except (ValueError, SyntaxError, ZeroDivisionError, OverflowError) as e:
+        return f"Could not calculate '{text}' ({e}). Write it with numbers only, like 17 * 23."
+
+
+calculator_tool = Tool(
+    name="calculator",
+    func=calculate,
+    description="Work out exact math. The input is only numbers and symbols, like: 17 * 23, or (120 - 15) / 100, or sqrt(144)"
+)
 
 # The list to pass to create_tool_calling_agent and AgentExecutor
 tools = [
@@ -226,6 +265,7 @@ tools = [
     government_tool,
     education_tool,
     trusted_tool,
+    calculator_tool,
     code_tool,
     version_tool,
     chat_tool,

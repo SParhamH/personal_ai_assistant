@@ -14,6 +14,7 @@ from sources import sources_from
 from detail import expand, results_text, is_failed
 from tools import tools
 from log import log
+from ollama import ResponseError
 import personal_memory as pm
 import database
 import library
@@ -84,6 +85,18 @@ agent = create_tool_calling_agent(
 # return_intermediate_steps return the tools the agent really called, so we can check its claims
 agent_executor = AgentExecutor(
     agent=agent, tools=tools, verbose=DEBUG, max_iterations=5, return_intermediate_steps=True)
+
+
+def ask_agent(inputs):
+    """Runs the agent. Sometimes the model writes a broken tool call and Ollama returns an error.
+    Asking again usually works, so try once more before giving up."""
+    for attempt in (1, 2, 3):
+        try:
+            return agent_executor.invoke(inputs)
+        except ResponseError as e:
+            log.warning(f"Broken tool call, try {attempt} | {e}")
+            if attempt == 3:
+                raise
 
 
 # Chat history and searching old chats
@@ -243,6 +256,8 @@ EXIT_WORDS = ["goodbye", "bye", "exit", "quit"]
 # Messages that show the full answer from the last reply
 MORE_WORDS = ["tell me more", "more", "more details"]
 
+# Replies up to this many characters (about 3 or 4 sentences) are shown as they are, with no rewrite
+SHORT_REPLY = 400
 
 # The full answer from the last reply, shown on "tell me more"
 last_details = ""
@@ -429,7 +444,7 @@ try:
 
         # Send the question plus everything said so far
         try:
-            raw_response = agent_executor.invoke(
+            raw_response = ask_agent(
                 {"query": query, "chat_history": without_repeats(chat_history, query)[-HISTORY_FOR_TASKS:],
                  "today": datetime.now().strftime("%A, %B %d, %Y, %I:%M %p"),
                  "personal_memory": memory_for(query),
@@ -479,8 +494,13 @@ try:
         plain_text = ""
         if not structured_response:
             plain_text = output
-            # The AI skipped the JSON format: ask it once to rewrite its own answer
-            structured_response = rewrite_as_json(output, query)
+            if len(output) <= SHORT_REPLY and not output.strip().startswith("{"):
+                # Already short: show Al's own words. This keeps his voice and saves a model call.
+                structured_response = Response(
+                    topic=query, summary=output.strip(), sources=[], tools_used=[])
+            else:
+                # Long: ask once for a short version and a full version
+                structured_response = rewrite_as_json(output, query)
 
         if structured_response:
             # The rewrite can drop code blocks, so put them back before the short answer
