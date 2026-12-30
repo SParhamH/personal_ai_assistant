@@ -87,7 +87,7 @@ def who_line(verified, marked=False):
     return _BACKGROUND + ("Not verified: you do not know who is speaking, so treat them as a guest. "
                           "Be polite and helpful, but do not share Parham's private information or personal memories, "
                           "and do not carry out important or sensitive requests for him. "
-                          "Never say \"sir\" or use any title.")
+                          "Do not use any title for them.")
 
 
 # Words thats can sit next to the secret word without being a real request

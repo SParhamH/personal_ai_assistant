@@ -31,6 +31,18 @@ _TIME = re.compile(
     re.IGNORECASE,
 )
 
+# Questions about Al himself. The answers are already in his prompt, so he doesn't need tools.
+_ABOUT_AL = re.compile(
+    r"\bhow far back\b.*\byou\b|\bwhat (can|can't|can not|cannot) you do\b|\byour (memory|abilities|limits)\b",
+    re.IGNORECASE,
+)
+
+# A direct request to search. Casual mode has no tools, so these must never go there.
+_SEARCH = re.compile(
+    r"\bsearch (for|the web|online|up)\b|\blook (it |this |that )?up\b(?! to)",
+    re.IGNORECASE,
+)
+
 
 def is_casual(text, last_reply="", after_task=False):
     """
@@ -38,6 +50,18 @@ def is_casual(text, last_reply="", after_task=False):
     last_reply is Al's previous answer. It is only used to understand a short follow-up like "why?".
     after_task is True if Al's previous answer came from the research (task) path.
     """
+
+    # The time is already in the prompt, so no search is needed.
+    # This must come first, or the follow-up rule below sends it to search.
+    if _TIME.search(text):
+        return True
+
+    if _ABOUT_AL.search(text):
+        return True
+
+    # "Do you think you can search for...?" is a request, not an opinion question.
+    if _SEARCH.search(text):
+        return False
 
     # A question right after a research-style answer is most likely a follow-up to it
     # Unless it asks for Al's own opinion
@@ -64,11 +88,6 @@ def is_casual(text, last_reply="", after_task=False):
 
     Message: {text}
     """
-
-    # The time is already in the prompt, so use chat mode: it has no tools to get lost in.
-    # It goes first, so the follow-up rule below can't send it to search.
-    if _TIME.search(text):
-        return True
 
     try:
         answer = ask_llm(question)

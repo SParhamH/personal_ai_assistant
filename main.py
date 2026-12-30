@@ -24,12 +24,17 @@ load_dotenv()
 
 
 # Set to True to see the agent's thought process and the raw AI reply
-DEBUG = True
+DEBUG = False
 
 
 # How many saved messages Al sees from earlier chat (user + answer)
 # Older ones stay in the database, and search_chat can find them.
 HISTORY_LIMIT = 10
+
+
+# How many of the newest messages the research path sees.
+# A long chat would fill the context and leave no room for search results.
+HISTORY_FOR_TASKS = 12
 
 
 def report_error(what):
@@ -78,7 +83,7 @@ agent = create_tool_calling_agent(
 # verbose is for asking agent to show its work
 # return_intermediate_steps return the tools the agent really called, so we can check its claims
 agent_executor = AgentExecutor(
-    agent=agent, tools=tools, verbose=DEBUG, max_iterations=8, return_intermediate_steps=True)
+    agent=agent, tools=tools, verbose=DEBUG, max_iterations=5, return_intermediate_steps=True)
 
 
 # Chat history and searching old chats
@@ -144,7 +149,21 @@ def save_turn(query, answer, mode, reply_type="normal"):
         return None
 
 
+def without_repeats(history, query):
+    """ Leaves out earlier times the user sent this same message, and Al's reply to it. 
+    Otherwise Al copies his old answer word for word instead of thinking again."""
+    same = query.lower().strip(" .!?")
+    kept, skip_reply = [], False
+    for m in history:
+        if m.type == "human":
+            skip_reply = m.content.lower().strip(" .!?") == same
+        if not (skip_reply and m.type in ("human", "ai")):
+            kept.append(m)
+    return kept
+
 # Check if memory fails
+
+
 def careful(func, *args, default=None):
     """Runs a memory or identity step. If it fails, warn and keep chatting."""
     try:
@@ -181,23 +200,26 @@ def parse_response(text):
 
 
 # Old summery: the rest of the answer that is not in the summary (steps, explanation, examples). Keep every explanation. Only write "No more details." if the summary already covers everything.
-def rewrite_as_json(text):
-    """The AI skipped the JSON format, so ask it once to rewrite its own answer."""
+def rewrite_as_json(text, question):
+    # The model needs the question too, or it can't tell which part of the answer matters
     prompt = f"""Rewrite the answer below as JSON. Change only the structure. Do not add new facts.
 - topic: a short topic name.
-- summary: a short answer to the question, in 1 or 2 sentences, taken from the answer below.
+- summary: a short, direct answer to the question, taken from the answer below. It must make sense on its own: keep every name, number and date the question asks for. If the question asks for a list, keep the whole list. Otherwise use 1 or 2 sentences.
 - details: everything else (steps, explanation, examples). If there is nothing else, write "No more details."
 - sources: source names that appear in the answer, otherwise ["No external sources used"].
 - tools_used: []
 
 {parser.get_format_instructions()}
 
+Question:
+{question}
+
 Answer:
 {text}"""
     try:
         return parse_response(ask_llm(prompt))
     except Exception:
-        # No internet or the AI failed: show the raw answer instead
+        # The AI failed: show the raw answer instead
         return None
 
 
@@ -233,6 +255,10 @@ last_was_task = False
 # Sources found by the last search tools. "/sources" prints them.
 last_sources = []
 
+# What the last answer and the last sources are about. They can differ,
+# because an answer without a search keeps the older sources.
+last_topic = ""
+sources_topic = ""
 
 # What the last research turn found. "tell me more" uses these.
 last_question = ""
@@ -308,11 +334,13 @@ try:
                 fuller = expand(last_question, last_results,
                                 mode=identity.is_verified())
             if fuller:
-                print(f"\nAssistant: {fuller}")
+                print(f"\nTopic: {last_topic}")
+                print(f"Assistant: {fuller}")
                 print("(From the saved search results)")
                 save_turn(query, fuller, "task", reply_type="expanded")
             elif has_more(last_details):
-                print(f"\nAssistant: {last_details}")
+                print(f"\nTopic: {last_topic}")
+                print(f"Assistant: {last_details}")
                 print("(From the model's own notes, not from saved search results)")
                 save_turn(query, last_details, "task", reply_type="expanded")
             else:
@@ -322,7 +350,8 @@ try:
         # "/sources" shows where the last research came from, with no new AI call
         if query.lower().strip() == "/sources":
             if last_sources:
-                print("\nSources found by the last search:")
+                print(f"\nTopic: {sources_topic}")
+                print("Sources found by the last search:")
                 for i, line in enumerate(last_sources, 1):
                     print(f"    {i}. {line}")
             else:
@@ -379,7 +408,7 @@ try:
             try:
                 answer = casual_reply(
                     query,
-                    chat_history,
+                    without_repeats(chat_history, query),
                     memory_for(query),
                     datetime.now().strftime("%A, %B %d, %Y, %I:%M %p")
                 )
@@ -390,8 +419,6 @@ try:
                 continue
 
             print(f"\nAssistant: {answer}")
-            last_details = ""
-            last_results = ""
             last_was_task = False
 
             save_turn(query, answer, "casual")
@@ -403,7 +430,7 @@ try:
         # Send the question plus everything said so far
         try:
             raw_response = agent_executor.invoke(
-                {"query": query, "chat_history": chat_history,
+                {"query": query, "chat_history": without_repeats(chat_history, query)[-HISTORY_FOR_TASKS:],
                  "today": datetime.now().strftime("%A, %B %d, %Y, %I:%M %p"),
                  "personal_memory": memory_for(query),
                  }
@@ -426,11 +453,15 @@ try:
         if isinstance(output, list):
             output = output[0]["text"]
 
-        # The agent hit its 5-step limit. That text is not a real answer, so don't show or save it.
-        if "Agent stopped due to" in str(output):
-            print("\nAssistant: I'm afraid that took too many steps and I couldn't finish. "
-                  "Could you ask it in a simpler way, or in smaller parts?")
-            continue
+        # Al used all his steps, or his context got full, before he could answer.
+        # The search results are still here, so answer from them instead of giving up.
+        if "Agent stopped due to" in str(output) or not str(output).strip():
+            found = results_text(raw_response.get("intermediate_steps", []))
+            output = expand(
+                query, found, mode=identity.is_verified()) if found else None
+            if not output:
+                print("\nAssistant: That one didn't work. Please ask me again.")
+                continue
 
         if DEBUG:
             print("\n[DEBUG] Raw reply:", output)
@@ -449,7 +480,7 @@ try:
         if not structured_response:
             plain_text = output
             # The AI skipped the JSON format: ask it once to rewrite its own answer
-            structured_response = rewrite_as_json(output)
+            structured_response = rewrite_as_json(output, query)
 
         if structured_response:
             # The rewrite can drop code blocks, so put them back before the short answer
@@ -472,6 +503,7 @@ try:
 
         # Keep what the tools found, so "tell me more" can use it
         last_question = query
+        last_topic = structured_response.topic if structured_response else query
         last_short = answer
         last_results = results_text(raw_response.get("intermediate_steps", []))
 
@@ -479,6 +511,7 @@ try:
         new_sources = sources_from(raw_response.get("intermediate_steps", []))
         if new_sources:
             last_sources = new_sources
+            sources_topic = last_topic
 
         # Show which tools really ran, whether or not the JSON worked
         if tools_called:

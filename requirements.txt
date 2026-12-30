@@ -6,6 +6,7 @@ langchain-ollama
 python-dotenv
 pydantic
 ddgs
+requests
 
 # Versions:
 # Python 3.13

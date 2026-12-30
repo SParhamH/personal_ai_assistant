@@ -5,5 +5,7 @@ private_prompt.txt
 *.db
 logs/
 memory/
+al_test_*.md
+al_test.py
 model_test.py
 model_tests

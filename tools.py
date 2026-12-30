@@ -16,6 +16,11 @@ from log import log
 import identity
 import library
 import time
+import requests
+
+# Longest search result Al reads, in characters (about 750 tokens).
+# One very long result can fill his context and leave no room for the answer.
+MAX_RESULT = 3000
 
 
 def safe(func, name):
@@ -28,7 +33,7 @@ def safe(func, name):
                 # Not an error, but worth knowing when checking why searches "fail"
                 if not str(result).strip() or str(result).startswith("No good"):
                     log.warning(f"{name} found nothing | query: {query!r}")
-                return result
+                return str(result)[:MAX_RESULT]
             except Exception as e:
                 log.warning(
                     f"{name} failed (try {attempt}) | query: {query!r} | {type(e).__name__}: {e}")
@@ -76,8 +81,10 @@ wiki_tool = Tool(
 )
 
 # News
+# time="w": only the past week. The default is the past year, so old stories got in.
+ddg_news = DuckDuckGoSearchAPIWrapper(region="us-en", time="w")
 news_search = DuckDuckGoSearchResults(
-    api_wrapper=ddg, backend="news", num_results=5)
+    api_wrapper=ddg_news, backend="news", num_results=8)
 news_tool = Tool(
     name="news_search",
     func=library.with_library("news_search", safe(
@@ -172,6 +179,44 @@ guest_tool = Tool(
     description="Shows the latest messages from guests (people who were not verified). Use only when the user asks what a guest, or an unverified person, said."
 )
 
+# Version search: asks the official source for the exact number, because search snippets are often old
+# Ollama and VS Code are apps, so their versions are on GitHub. Python packages are on PyPI.
+GITHUB_APPS = {"ollama": "ollama/ollama", "vscode": "microsoft/vscode"}
+
+
+def latest_version(name):
+    name = name.strip().lower().replace("vs code", "vscode")
+
+    if name in GITHUB_APPS:
+        url = f"https://api.github.com/repos/{GITHUB_APPS[name]}/releases/latest"
+    else:
+        url = f"https://pypi.org/pypi/{name}/json"
+
+    reply = requests.get(url, timeout=10)
+    if reply.status_code == 404:
+        # "No good" tells the rest of the code that this search found nothing
+        return f"No good result for '{name}'. Use the search tool instead."
+    reply.raise_for_status()   # any other problem: safe() logs it and tries again
+    data = reply.json()
+
+    if name in GITHUB_APPS:
+        version, date, link = data["tag_name"], data["published_at"], data["html_url"]
+    else:
+        version, date = data["info"]["version"], data["urls"][0]["upload_time"]
+        link = f"https://pypi.org/project/{name}/"
+
+    # Same format as the other searches, so /sources and "tell me more" work with it
+    return (f"snippet: The latest version of {name} is {version}, released on {date[:10]}., "
+            f"title: {name} {version}, link: {link}, date: {date}")
+
+
+version_tool = Tool(
+    name="latest_version",
+    func=safe(latest_version, "Version lookup"),
+    description="Get the exact latest version of a Python package, or of Ollama or VS Code. The input is only the name, like: langchain"
+)
+
+
 # The list to pass to create_tool_calling_agent and AgentExecutor
 tools = [
     search_tool,
@@ -182,6 +227,7 @@ tools = [
     education_tool,
     trusted_tool,
     code_tool,
+    version_tool,
     chat_tool,
     guest_tool,
 ]
