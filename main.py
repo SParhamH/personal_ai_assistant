@@ -24,7 +24,7 @@ load_dotenv()
 
 
 # Set to True to see the agent's thought process and the raw AI reply
-DEBUG = False
+DEBUG = True
 
 
 # How many saved messages Al sees from earlier chat (user + answer)

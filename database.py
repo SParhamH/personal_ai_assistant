@@ -6,6 +6,7 @@ Prototype: The file, two tables, and test
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from array import array
 
 # Lives in memory/
 DB_FILE = Path(__file__).parent / "memory" / "al.db"
@@ -50,6 +51,13 @@ def setup():
         published TEXT,
         collected_at TEXT NOT NULL)
     """)
+    # The meaning of each message, saved as numbers, for searching old chats
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS vectors (
+        message_id INTEGER PRIMARY KEY,
+        model TEXT NOT NULL,
+        vector BLOB NOT NULL)  
+""")
 
     conn.commit()
     conn.close()
@@ -186,6 +194,42 @@ def library_lookup(tool, query):
         f"WHERE {same_search} AND collected_at = ? ORDER BY id", (tool, query, collected)).fetchall()
     conn.close()
     return collected, rows
+
+
+def messages_without_vector(model, limit=50):
+    """The main user's messages that this model hasn't turned into numbers yet, as (id, content).
+    Very short ones like "ok" or "thanks" are left out, because they say nothing about a topic."""
+    conn = connect()
+    rows = conn.execute(
+        "SELECT id, content FROM messages WHERE verified = 1 AND length(content) >= 15 "
+        "AND id NOT IN (SELECT message_id FROM vectors WHERE model = ?) "
+        "ORDER BY id LIMIT ?", (model, limit)).fetchall()
+    conn.close()
+    return rows
+
+
+def add_vectors(model, rows):
+    """Saves vectors. rows: a list of (message_id, vector)."""
+    conn = connect()
+    with conn:
+        # array("f") packs the numbers tightly, about 3 KB per message.
+        # REPLACE: if the model changes later, the new numbers take the place of the old ones.
+        conn.executemany(
+            "INSERT OR REPLACE INTO vectors (message_id, model, vector) VALUES (?, ?, ?)",
+            [(message_id, model, array("f", vector).tobytes()) for message_id, vector in rows])
+    conn.close()
+
+
+def messages_with_vectors(model):
+    """Every message that has numbers, as (time, role, session_id, content, vector)."""
+    conn = connect()
+    rows = conn.execute(
+        "SELECT m.time, m.role, m.session_id, m.content, v.vector "
+        "FROM vectors v JOIN messages m ON m.id = v.message_id "
+        "WHERE v.model = ? AND m.verified = 1", (model,)).fetchall()
+    conn.close()
+    # Unpack the saved bytes back into numbers
+    return [(*row[:4], array("f", row[4])) for row in rows]
 
 
 # TEST

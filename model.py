@@ -6,6 +6,8 @@ This file makes switching models easier and keeps everything organized.
 from dotenv import load_dotenv
 from langchain_ollama import ChatOllama
 
+import ollama
+
 # Load .env here. The API key must exist before the model is created
 load_dotenv()
 
@@ -46,3 +48,24 @@ def ask_llm(text):
         content = "".join(p.get("text", "")
                           for p in content if isinstance(p, dict))
     return content
+
+
+# A small second model. It can't chat. It only turns text into numbers (a "vector"), and texts with a similar meaning get similar numbers.
+EMBED_MODEL = "embeddinggemma-2:270m"
+
+# This model was trained with these prefixes, so it knows what is a questions and what is saved text
+EMBED_QUESTION = "task: search result | query: "
+EMBED_TEXT = "title: none | text: "
+
+
+def embed(texts, prefix=EMBED_TEXT):
+    """Turns a list of texts into a list of vectors."""
+    reply = ollama.embed(
+        model=EMBED_MODEL,
+        # Very long messages are cut. The start is enough to know what they are about.
+        input=[prefix + t[:2000] for t in texts],
+        # use the CPU, so the main model keeps the graphics card
+        options={"num_gpu": 0},
+        keep_alive="10m"
+    )
+    return reply["embeddings"]

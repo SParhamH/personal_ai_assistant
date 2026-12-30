@@ -7,5 +7,7 @@ logs/
 memory/
 al_test_*.md
 al_test.py
+search_test.py
+embed_test.py
 model_test.py
 model_tests

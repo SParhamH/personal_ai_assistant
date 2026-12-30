@@ -55,7 +55,7 @@ WORK_RULES = """
             - education_search: learning material
             - trusted_search: other facts that need a reliable source
             - wikipedia: general background
-            - search_chat: what the user said in earlier chats. Look at the messages above first. Then search with one short keyword, like "dog". If nothing is found, try one other keyword.
+            - search_chat: what the user said in earlier chats. Look at the messages above first. Then search with what they are asking about, like "my graphics card". Some results may not be related.
             - guest_messages: what a guest said. Always use it for this, because there may be new messages.
             - Search with a few key words, like "Seattle news". Do not add today's date.
             - If a tool fails or does not help, try one different tool. Then answer with what you have.

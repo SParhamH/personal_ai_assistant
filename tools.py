@@ -168,7 +168,7 @@ def guarded_guest_messages(query):
 chat_tool = Tool(
     name="search_chat",
     func=safe(guarded_chat_search, "Chat search"),
-    description="Search the user's own past chats for a word or phrase. Use when the user asks what they said or discussed before. Guest messages are not included."
+    description="Search the user's earlier chats by meaning. The input is what to look for, in a few words."
 )
 
 

@@ -39,7 +39,9 @@ _ABOUT_AL = re.compile(
 
 # A direct request to search. Casual mode has no tools, so these must never go there.
 _SEARCH = re.compile(
-    r"\bsearch (for|the web|online|up)\b|\blook (it |this |that )?up\b(?! to)",
+    r"\bsearch (for|the web|online|up)\b|\blook (it |this |that )?up\b(?! to)"
+    r"|\b(do|run) (a|another) (quick |web |new )?search\b"
+    r"|\bsearch (this|that|it)( up| please| now| for me)?[\s.!?]*$",
     re.IGNORECASE,
 )
 
