@@ -46,6 +46,11 @@ _SEARCH = re.compile(
 )
 
 
+def asks_to_search(text):
+    """True if the user clearly asks for a search, like "look up..." or "search for..."."""
+    return bool(_SEARCH.search(text))
+
+
 def is_casual(text, last_reply="", after_task=False):
     """
     True if the message is just chatting. Flase if it needs facts, research, code, or a task.
@@ -103,9 +108,8 @@ def is_casual(text, last_reply="", after_task=False):
 # The casual-chat prompt (same shape as the agent's prompt, but no JSON and no tools)
 chat_prompt = ChatPromptTemplate.from_messages(
     [
-        ("system", CHAT_PROMPT),
-        ("system", "Right now it is {today}, the user's local time."),
-        ("system", "{personal_memory}"),
+        ("system", CHAT_PROMPT +
+         "\n\nRight now it is {today}, the user's local time. \n\n{personal_memory}"),
         ("placeholder", "{chat_history}"),
         ("human", "{query}")
     ]

@@ -7,8 +7,9 @@ from langchain_classic.agents import create_tool_calling_agent, AgentExecutor
 from datetime import datetime
 
 from prompts import SYSTEM_PROMPT
-from model import llm, llm_think, ask_llm, MODEL_NAME, MODEL_PROVIDER
-from chat_mode import is_casual, casual_reply
+from model import llm_think, ask_llm, MODEL_NAME, MODEL_PROVIDER
+from chat_mode import is_casual, casual_reply, asks_to_search
+from chat_search import what_user_said
 import identity
 from sources import sources_from
 from detail import expand, results_text, is_failed
@@ -61,11 +62,10 @@ parser = PydanticOutputParser(pydantic_object=Response)
 # Prompt template
 prompt = ChatPromptTemplate.from_messages(
     [
-        ("system", SYSTEM_PROMPT),
-        ("system",
-         "Right now it is {today}, the user's local time. Answer time and date questions from this without searching, and use it to tell if dates you read about are past or future."),
+        ("system", SYSTEM_PROMPT + """
+        Right now it is {today}, the user's local time. Answer time and date questions from this without searching, and use it to tell if dates you read about are past or future.
+{personal_memory}"""),
         ("placeholder", "{chat_history}"),
-        ("system", "{personal_memory}"),
         ("human", "{query}"),
         ("placeholder", "{agent_scratchpad}"),
     ]
@@ -86,13 +86,21 @@ agent = create_tool_calling_agent(
 agent_executor = AgentExecutor(
     agent=agent, tools=tools, verbose=DEBUG, max_iterations=5, return_intermediate_steps=True)
 
+# Added to the question when he was asked to search but didn't
+MUST_SEARCH = "\n(Use a search tool for this now. Do not answer from memory.)"
+
 
 def ask_agent(inputs):
     """Runs the agent. Sometimes the model writes a broken tool call and Ollama returns an error.
-    Asking again usually works, so try once more before giving up."""
+    Asking again usually works, so try up to 3 times."""
     for attempt in (1, 2, 3):
         try:
-            return agent_executor.invoke(inputs)
+            reply = agent_executor.invoke(inputs)
+            # He was asked to search but answered from memory: ask once more, clearly
+            if asks_to_search(inputs["query"]) and not reply.get("intermediate_steps"):
+                reply = agent_executor.invoke(
+                    {**inputs, "query": inputs["query"] + MUST_SEARCH})
+            return reply
         except ResponseError as e:
             log.warning(f"Broken tool call, try {attempt} | {e}")
             if attempt == 3:
@@ -217,7 +225,7 @@ def rewrite_as_json(text, question):
     # The model needs the question too, or it can't tell which part of the answer matters
     prompt = f"""Rewrite the answer below as JSON. Change only the structure. Do not add new facts.
 - topic: a short topic name.
-- summary: a short, direct answer to the question, taken from the answer below. It must make sense on its own: keep every name, number and date the question asks for. If the question asks for a list, keep the whole list. Otherwise use 1 or 2 sentences.
+- summary: a short, direct answer to the question, taken from the answer below. It must make sense on its own: keep every name, number and date the question asks for. If the question asks for a list, keep the whole list. Otherwise use 1 or 2 sentences. If the answer says the question is based on a mistake, say that first.
 - details: everything else (steps, explanation, examples). If there is nothing else, write "No more details."
 - sources: source names that appear in the answer, otherwise ["No external sources used"].
 - tools_used: []
@@ -256,6 +264,9 @@ EXIT_WORDS = ["goodbye", "bye", "exit", "quit"]
 # Messages that show the full answer from the last reply
 MORE_WORDS = ["tell me more", "more", "more details"]
 
+# "tell me more" turns into this when the last answer had no search results
+MORE_SEARCH = "search for more information about: "
+
 # Replies up to this many characters (about 3 or 4 sentences) are shown as they are, with no rewrite
 SHORT_REPLY = 400
 
@@ -281,25 +292,38 @@ last_short = ""
 last_results = ""
 
 
+def earlier_chats(query):
+    """The newest messages from earlier chats, as plain text for the system prompt."""
+    lines = []
+    for m in without_repeats(old_history, query):
+        who = {"human": "User: ", "ai": "Al "}.get(
+            m.type, "")  # a chat title has no name
+        lines.append(who + m.content[:500])
+    if not lines:
+        return ""
+    return ("Messages from EARLIER chats, for background only. They are not part of this chat:\n"
+            + "\n".join(lines))
+
+
+# A question about the user himself: "what is my dog's name?", "what car do I drive?"
+ABOUT_ME = re.compile(r"\b(my|mine|i|me)\b", re.IGNORECASE)
+
+
+def old_facts(query):
+    """For a question about the user, finds what he said before. This runs in code, so Al can't forget to look."""
+    is_question = query.strip().endswith("?") or pm.QUESTION_START.match(query)
+    if is_question and ABOUT_ME.search(query):
+        return careful(what_user_said, query, default="")
+    return ""
+
+
 def memory_for(query):
-    """Says who is talking. Parham's memories are only added when he is verified."""
+    """Says who is talking. Main user's memories are only added when he is verified."""
     if identity.is_verified():
         marked = "[secret word]" in query
         memories = careful(pm.build_memory_prompt, query, default="")
-        return identity.who_line(True, marked) + "\n" + memories
+        return "\n\n".join([identity.who_line(True, marked), memories, earlier_chats(query), old_facts(query)])
     return identity.who_line(False)
-
-
-def history_on_verify():
-    """The history Al sees after main user verifies: earlier chats, then a line where this chat starts.
-    Messages sent before verifying are kept but labeled, because they may be from a guest.
-    (A label wasn't enough: the model still took a guest's answer.)"""
-    parts = list(old_history)
-    parts.append(SystemMessage(content=(
-        f"--- This chat (#{session_id}) starts here. Everything above is from earlier chats. "
-        "When asked about 'this chat', only use the messages below this line. ---"
-    )))
-    return parts
 
 
 # Give the memory system a way to talk to the AI
@@ -325,7 +349,8 @@ try:
         if found and not identity.is_verified():
             identity.set_verified(True)
             # Earlier chats, then this chat (unverified messages are labeled)
-            chat_history[:] = history_on_verify()
+            chat_history.clear()
+            last_question = last_details = last_results = ""
             print("[Identity] Recognized. Personal mode is on.")
 
         if memory_notices:
@@ -337,7 +362,7 @@ try:
             print(f"\nAssistant: {identity.greeting()}")
             continue
 
-        # "tell me more" prints the saved full answer, with no new AI call
+        # "tell me more" shows the saved full answer, or searches if nothing was saved
         if query.lower().strip(" !.?") in MORE_WORDS:
             fuller = None
             if last_results:
@@ -353,14 +378,19 @@ try:
                 print(f"Assistant: {fuller}")
                 print("(From the saved search results)")
                 save_turn(query, fuller, "task", reply_type="expanded")
+                continue
             elif has_more(last_details):
                 print(f"\nTopic: {last_topic}")
                 print(f"Assistant: {last_details}")
                 print("(From the model's own notes, not from saved search results)")
                 save_turn(query, last_details, "task", reply_type="expanded")
+                continue
+            elif last_question:
+                # He answered without searching, so there is nothing saved. Look it up now.
+                query = MORE_SEARCH + last_question.removeprefix(MORE_SEARCH)
             else:
                 print("\nAssistant: I'm afraid I have nothing more to add.")
-            continue
+                continue
 
         # "/sources" shows where the last research came from, with no new AI call
         if query.lower().strip() == "/sources":

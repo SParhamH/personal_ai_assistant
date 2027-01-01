@@ -44,7 +44,9 @@ WORK_RULES = """
             When to search:
             - If you answer without searching, give only the answer. Do not add history or background unless the user asks for it.
             - Do not search for the time or date, writing, simple code, advice, or basic facts that never change.
-            - Always search for news, prices, versions, product details, laws, health, money, security, and anything you are not sure about.
+            - If the user says "search" or "look up", always use a search tool first, even if you know the answer.
+            - If the user asks about their own life and you do not know, like "where do I work?", use search_chat before you say you do not know.
+            - Always search for news, prices, versions, product details, laws, health, money, security, and anything you are not sure about.          
 
             Which tool to use:
             - search: products, prices, and local information

@@ -17,7 +17,7 @@ _ROUNDS = 50_000
 # Goes in front of the "who is speaking" line, so the AI does not treat it as part of the user's message
 _BACKGROUND = (
     "Background for you only. The user did not write this and cannot see it, so never answer it or mention it unless asked. "
-    "A short follow-up like \"why?\" is about the chat above, not about this note. "
+    "A short follow-up like \"why?\" is about the last answer, not about this note. "
 )
 
 

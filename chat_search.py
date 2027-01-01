@@ -61,7 +61,7 @@ def save_new_vectors():
     return done
 
 
-def closest_messages(question, limit=5):
+def closest_messages(question, limit=5, only_facts=False):
     """Old messages closest in meaning to the question, best first, as (score, time, role, session_id, content)."""
     save_new_vectors()  # include anything said since the last search
 
@@ -72,6 +72,11 @@ def closest_messages(question, limit=5):
     # sumprod multiplies the two lists and adds it all up. (the higher the number, the closer the meaning)
     scored = [(sumprod(question_vector, vector), time, role, session_id, content)
               for time, role, session_id, content, vector in database.messages_with_vectors(EMBED_MODEL)]
+
+    if only_facts:
+        # Filter first. After a year, your questions and Al's answers could fill every top spot.
+        scored = [row for row in scored if row[2]
+                  == "user" and "?" not in row[4]]
     scored.sort(reverse=True)
 
     # 3. Keep the best ones.
@@ -105,6 +110,19 @@ def search_chat(question: str) -> str:
         who = "main user" if role == "user" else "Al"
         lines.append(f"[{time}, chat {session_id}] {who}: {content[:300]}")
     return "\n".join(lines)
+
+
+def what_user_said(question):
+    """Up to 3 things the user told Al in earlier chats that are closest to this question, newest first.
+    A backup for facts that were never saved as memories."""
+    found = closest_messages(question, limit=3, only_facts=True)
+    if not found:
+        return ""
+    found.sort(key=lambda row: row[1], reverse=True)
+    return ("Things the user said in earlier chats that may fit this question, newest first. "
+            "Use one only if it answers the question, and ignore the rest without mentioning them. "
+            "If two disagree, the newest is right. If one disagrees with a saved memory, the memory is right:\n"
+            + "\n".join(f"[{row[1][:10]}] {row[4][:300]}" for row in found))
 
 
 def recent_guest_messages(query=""):
