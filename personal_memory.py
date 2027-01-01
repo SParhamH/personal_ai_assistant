@@ -5,9 +5,13 @@ Memories are saved in memory/ as JSON files you can open and read.
 
 from pathlib import Path
 from datetime import date
+from math import sumprod
 import json
 import copy
 import re
+
+from log import log
+from model import embed, EMBED_QUESTION
 
 
 # the AI function from main.py, given through setup()
@@ -598,6 +602,34 @@ def _pick(user_message, memories):
     return always + [(m, reason) for _, m, reason in matched[:room]]
 
 
+# Memories already turned into numbers, so each one is only done once per chat
+_vectors = {}
+
+
+def _pick_by_meaning(user_message, memories):
+    """Up to 3 more memories that are close in meaning, even with no shared words ("puppy" and "dog").
+    Returns (memory, reason, clear). clear = it is well ahead of the rest, so it probably really fits."""
+    # "thanks" or "ok, nice" is not about anything, so there is nothing to look for
+    if not memories or len(user_message.split()) < 4:
+        return []
+    try:
+        new = [m["text"] for m in memories if m["text"] not in _vectors]
+        if new:
+            _vectors.update(zip(new, embed(new)))
+        question = embed([user_message], prefix=EMBED_QUESTION)[0]
+    except Exception as e:
+        # The embedding model isn't running: matching by words still works
+        log.warning(f"Memories by meaning skipped | {type(e).__name__}: {e}")
+        return []
+
+    scored = sorted(((sumprod(question, _vectors[m["text"]]), m) for m in memories),
+                    key=lambda x: x[0], reverse=True)
+    # From the test, real matches were usually 0.04 or more ahead of second place. Unrelated ones weren't.
+    clear = len(scored) > 1 and scored[0][0] - scored[1][0] >= 0.04
+    return [(m, f"similar meaning ({score:.2f})", clear and i == 0)
+            for i, (score, m) in enumerate(scored[:3])]
+
+
 # Memory prompt for each message
 def build_memory_prompt(user_message):
     """The memory text added to the AI's system prompt each turn."""
@@ -605,17 +637,34 @@ def build_memory_prompt(user_message):
     global _last_used
     data = _load(MEMORIES_FILE)
     _last_used = _pick(user_message, data["memories"])
-    if not _last_used:
+
+    # Then look for memories that fit by meaning, among the ones not picked yet
+    picked = {m["id"] for m, _ in _last_used}
+    similar = _pick_by_meaning(
+        user_message, [m for m in data["memories"] if m["id"]not in picked])
+    if not _last_used and not similar:
         return "Saved memories about the user: none fit this message.\n" + NO_SAVING_RULE
 
     # Being sent counts as being used, so it won't age into the archive.
     # These are the same dicts as in data, so changing them changes data too.
     for m, _ in _last_used:
         m["last_used"] = data.get("active_days", 0)
+    for m, _, clear in similar:
+        # There are always 3 "closest" ones, so only a clear match counts as used.
+        # Otherwise old memories would never reach the archive.
+        if clear:
+            m["last_used"] = data.get("active_days", 0)
     _save(MEMORIES_FILE, data)
 
     lines = [
         f"- ({m.get('category', 'other')}) {m['text']}" for m, _ in _last_used]
+    if similar:
+        lines.append("These may fit too. Use one only if it clearly helps the answer. "
+                     "Otherwise ignore it and do not mention it:")
+        lines += [f"- ({m.get('category', 'other')}) {m['text']}" for m,
+                  _, _ in similar]
+        _last_used = _last_used + \
+            [(m, reason) for m, reason, _ in similar]   # so /why shows them
     return ("Saved memories about the user:\n" + "\n".join(lines) +
             "\nUse these quietly when they help the answer. If one conflicts with what the user says now, follow the user. Don't list them unless the user asks.\n"
             + NO_SAVING_RULE)
